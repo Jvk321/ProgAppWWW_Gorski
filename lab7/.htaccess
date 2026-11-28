@@ -1,0 +1,3 @@
+<FilesMatch "(?i)^cfg(?:_admin)?(?:\.example)?\.php$">
+    Require all denied
+</FilesMatch>

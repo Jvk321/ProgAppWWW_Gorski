@@ -5,6 +5,8 @@
     $bladPost = "";
     $bladPostProdukt = null;
     if($_SERVER["REQUEST_METHOD"]==="POST"){
+        SprawdzTokenCsrf($_POST["csrf"] ?? null);
+
         if(isset($_POST["produkt"]) && isset($_POST["ilosc"])){
             if(is_string($_POST["produkt"]) && is_string($_POST["ilosc"])){
                 $produkt = filter_var($_POST["produkt"], FILTER_VALIDATE_INT);
@@ -57,6 +59,8 @@
                 $blad = "Nieprawidłowa kategoria!";
             }
     }
+
+    $csrf = htmlspecialchars(PobierzTokenCsrf(), ENT_QUOTES, "UTF-8");
 ?>
 
 <!DOCTYPE html>
@@ -110,6 +114,7 @@
                     break;
             }
             echo "<form action='lab4.php' method='post'>";
+            echo "<input type='hidden' name='csrf' value='$csrf'>";
             echo "<label for='ilosc-$i'>Liczba sztuk:</label>";
             echo "<select name='ilosc' id='ilosc-$i'>";
             for($j = 1; $j <= 5; $j++){

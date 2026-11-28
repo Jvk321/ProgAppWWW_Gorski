@@ -66,7 +66,7 @@ function DaneFormularzaPodstrony($dane, $czyStronaGlowna = false){
     return ["tytul" => $tytul, "tresc" => $tresc, "status" => $status];
 }
 
-function EdytujPodstrone($pdo, $id, $czyPost){
+function PobierzPodstronePoId($pdo, $id){
     $odczyt = $pdo->prepare(
         "SELECT id, alias, page_title, page_content, status FROM page_list WHERE id = :id"
     );
@@ -77,6 +77,12 @@ function EdytujPodstrone($pdo, $id, $czyPost){
         http_response_code(404);
         exit("Nie znaleziono podstrony.");
     }
+
+    return $podstrona;
+}
+
+function EdytujPodstrone($pdo, $id, $czyPost){
+    $podstrona = PobierzPodstronePoId($pdo, $id);
 
     if(!$czyPost){
         return $podstrona;
@@ -89,6 +95,11 @@ function EdytujPodstrone($pdo, $id, $czyPost){
     );
     $dane["id"] = $id;
     $zapis->execute($dane);
+
+    if($zapis->rowCount() === 0){
+        // Brak zmian też daje 0, więc sprawdzamy, czy rekord wciąż istnieje.
+        PobierzPodstronePoId($pdo, $id);
+    }
 
     $_SESSION["komunikat_admin"] = "Zapisano zmiany.";
     header("Location: admin.php", true, 303);
@@ -128,16 +139,43 @@ function DodajNowaPodstrone($pdo, $czyPost){
     exit;
 }
 
+function UsunPodstrone($pdo, $id, $czyPost){
+    if($czyPost && ($_POST["potwierdz"] ?? null) !== "1"){
+        http_response_code(400);
+        exit("Potwierdź usunięcie podstrony.");
+    }
+
+    $podstrona = PobierzPodstronePoId($pdo, $id);
+    if($podstrona["alias"] === "glowna"){
+        http_response_code(409);
+        exit("Strony głównej nie można usunąć.");
+    }
+
+    if(!$czyPost){
+        return $podstrona;
+    }
+
+    $usun = $pdo->prepare("DELETE FROM page_list WHERE id = :id AND alias <> 'glowna'");
+    $usun->execute(["id" => $id]);
+
+    if($usun->rowCount() === 0){
+        // Jeśli rekord zniknął od czasu odczytu, funkcja zwróci 404.
+        PobierzPodstronePoId($pdo, $id);
+        http_response_code(409);
+        exit("Nie można usunąć tej podstrony.");
+    }
+
+    $_SESSION["komunikat_admin"] = "Usunięto podstronę.";
+    header("Location: admin.php", true, 303);
+    exit;
+}
+
 $czyPost = $_SERVER["REQUEST_METHOD"] === "POST";
 $zalogowany = ($_SESSION["admin_zalogowany"] ?? false) === true;
 $blad = "";
 
 if($czyPost){
-    $token = $_POST["csrf"] ?? null;
-    if(!is_string($token) || !isset($_SESSION["csrf_admin"]) || !hash_equals($_SESSION["csrf_admin"], $token)){
-        http_response_code(403);
-        exit("Nieprawidłowy token formularza.");
-    }
+    SprawdzTokenCsrf($_POST["csrf"] ?? null);
 
     $akcja = $_POST["akcja"] ?? "";
     if(!is_string($akcja)){
@@ -157,7 +195,7 @@ if($czyPost){
         exit;
     }
 
-    if(!in_array($akcja, ["logowanie", "edytuj", "dodaj"], true)){
+    if(!in_array($akcja, ["logowanie", "edytuj", "dodaj", "usun"], true)){
         http_response_code(400);
         exit("Nieprawidłowa akcja.");
     }
@@ -202,6 +240,8 @@ try {
             $podstrona = EdytujPodstrone($pdoAdmin, $id, $czyPost);
         }elseif($akcjaWidoku === "dodaj"){
             $podstrona = DodajNowaPodstrone($pdoAdmin, $czyPost);
+        }elseif($akcjaWidoku === "usun"){
+            $podstrona = UsunPodstrone($pdoAdmin, $id, $czyPost);
         }
     }
 
@@ -230,11 +270,7 @@ try {
     exit("Wystąpił błąd serwera.");
 }
 
-if(!isset($_SESSION["csrf_admin"])){
-    $_SESSION["csrf_admin"] = bin2hex(random_bytes(32));
-}
-
-$csrf = $_SESSION["csrf_admin"];
+$csrf = PobierzTokenCsrf();
 $komunikat = $_SESSION["komunikat_admin"] ?? "";
 unset($_SESSION["komunikat_admin"]);
 ?>
@@ -372,9 +408,21 @@ unset($_SESSION["komunikat_admin"]);
                     <button type="submit">Zapisz</button>
                     <a href="admin.php">Anuluj</a>
                 </form>
-            <?php }else{ ?>
-                <p>Ta akcja zostanie udostępniona w dalszej części laboratorium.</p>
-                <p><a href="admin.php">Wróć do listy</a></p>
+            <?php }elseif($akcjaWidoku === "usun"){ ?>
+                <h2>Usuń podstronę</h2>
+                <form class="formularz-panelu" method="post" action="admin.php">
+                    <input type="hidden" name="akcja" value="usun">
+                    <input type="hidden" name="id" value="<?= (int) $podstrona["id"] ?>">
+                    <input type="hidden" name="csrf"
+                           value="<?= htmlspecialchars($csrf, ENT_QUOTES, "UTF-8") ?>">
+
+                    <p>Czy usunąć podstronę
+                        „<?= htmlspecialchars($podstrona["page_title"], ENT_QUOTES, "UTF-8") ?>”
+                        (ID <?= (int) $podstrona["id"] ?>)?
+                    </p>
+                    <button type="submit" name="potwierdz" value="1">Usuń podstronę</button>
+                    <a href="admin.php">Anuluj</a>
+                </form>
             <?php } ?>
         <?php } else { 
                 FormularzLogowania($csrf); 
