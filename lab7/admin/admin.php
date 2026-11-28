@@ -32,6 +32,40 @@ function ListaPodstron($pdo){
     return $podstrony;
 }
 
+function DaneFormularzaPodstrony($dane, $czyStronaGlowna = false){
+    $tytul = $dane["page_title"] ?? null;
+    $tresc = $dane["page_content"] ?? null;
+    $publikacja = $dane["status"] ?? null;
+
+    if(!is_string($tytul) || !is_string($tresc) ||
+        !mb_check_encoding($tytul, "UTF-8") || !mb_check_encoding($tresc, "UTF-8") ||
+        ($publikacja !== null && $publikacja !== "1")){
+        http_response_code(400);
+        exit("Nieprawidłowe dane formularza.");
+    }
+
+    $tytul = trim($tytul);
+    if($tytul === "" || mb_strlen($tytul, "UTF-8") > 255){
+        http_response_code(400);
+        exit("Tytuł musi mieć od 1 do 255 znaków.");
+    }
+
+    $status = $publikacja === "1" ? 1 : 0;
+    if($czyStronaGlowna && $status === 0){
+        http_response_code(409);
+        exit("Strona główna musi pozostać opublikowana.");
+    }
+
+    require_once __DIR__ . "/../includes/oczysc_tresc.php";
+    $tresc = trim(OczyscTresc($tresc));
+    if($tresc === "" || strlen($tresc) > 60000){
+        http_response_code(400);
+        exit("Treść po oczyszczeniu musi mieć od 1 do 60 000 bajtów.");
+    }
+
+    return ["tytul" => $tytul, "tresc" => $tresc, "status" => $status];
+}
+
 function EdytujPodstrone($pdo, $id, $czyPost){
     $odczyt = $pdo->prepare(
         "SELECT id, alias, page_title, page_content, status FROM page_list WHERE id = :id"
@@ -48,48 +82,48 @@ function EdytujPodstrone($pdo, $id, $czyPost){
         return $podstrona;
     }
 
-    $tytul = $_POST["page_title"] ?? null;
-    $tresc = $_POST["page_content"] ?? null;
-    $publikacja = $_POST["status"] ?? null;
-
-    if(!is_string($tytul) || !is_string($tresc) ||
-        !mb_check_encoding($tytul, "UTF-8") || !mb_check_encoding($tresc, "UTF-8") ||
-        ($publikacja !== null && $publikacja !== "1")){
-        http_response_code(400);
-        exit("Nieprawidłowe dane formularza.");
-    }
-
-    $tytul = trim($tytul);
-    if($tytul === "" || mb_strlen($tytul, "UTF-8") > 255){
-        http_response_code(400);
-        exit("Tytuł musi mieć od 1 do 255 znaków.");
-    }
-
-    $status = $publikacja === "1" ? 1 : 0;
-    if($podstrona["alias"] === "glowna" && $status === 0){
-        http_response_code(409);
-        exit("Strona główna musi pozostać opublikowana.");
-    }
-
-    require_once __DIR__ . "/../includes/oczysc_tresc.php";
-    $tresc = trim(OczyscTresc($tresc));
-    if($tresc === "" || strlen($tresc) > 60000){
-        http_response_code(400);
-        exit("Treść po oczyszczeniu musi mieć od 1 do 60 000 bajtów.");
-    }
-
+    $dane = DaneFormularzaPodstrony($_POST, $podstrona["alias"] === "glowna");
     $zapis = $pdo->prepare(
         "UPDATE page_list SET page_title = :tytul, page_content = :tresc, status = :status
          WHERE id = :id"
     );
-    $zapis->execute([
-        "tytul" => $tytul,
-        "tresc" => $tresc,
-        "status" => $status,
-        "id" => $id
-    ]);
+    $dane["id"] = $id;
+    $zapis->execute($dane);
 
     $_SESSION["komunikat_admin"] = "Zapisano zmiany.";
+    header("Location: admin.php", true, 303);
+    exit;
+}
+
+function DodajNowaPodstrone($pdo, $czyPost){
+    if(!$czyPost){
+        return ["page_title" => "", "page_content" => "", "status" => 0];
+    }
+
+    $alias = $_POST["alias"] ?? null;
+    if(!is_string($alias) || !preg_match('/\A[a-z0-9-]{1,20}\z/', $alias)){
+        http_response_code(400);
+        exit("Alias musi mieć od 1 do 20 znaków: małe litery a-z, cyfry lub łączniki.");
+    }
+
+    $dane = DaneFormularzaPodstrony($_POST);
+    $dane["alias"] = $alias;
+    $zapis = $pdo->prepare(
+        "INSERT INTO page_list (alias, page_title, page_content, status)
+         VALUES (:alias, :tytul, :tresc, :status)"
+    );
+
+    try {
+        $zapis->execute($dane);
+    } catch (PDOException $e) {
+        if($e->getCode() === "23000" && (int) ($e->errorInfo[1] ?? 0) === 1062){
+            http_response_code(409);
+            exit("Podstrona o tym aliasie już istnieje.");
+        }
+        throw $e;
+    }
+
+    $_SESSION["komunikat_admin"] = "Dodano podstronę.";
     header("Location: admin.php", true, 303);
     exit;
 }
@@ -123,13 +157,13 @@ if($czyPost){
         exit;
     }
 
-    if($akcja !== "logowanie" && $akcja !== "edytuj"){
+    if(!in_array($akcja, ["logowanie", "edytuj", "dodaj"], true)){
         http_response_code(400);
         exit("Nieprawidłowa akcja.");
     }
 }
 
-$akcjaWidoku = $czyPost && $akcja === "edytuj" ? "edytuj" : "lista";
+$akcjaWidoku = $czyPost && $akcja !== "logowanie" ? $akcja : "lista";
 
 if(!$czyPost && isset($_GET["akcja"])){
     if(!$zalogowany){
@@ -161,12 +195,14 @@ try {
     }
     require_once __DIR__ . "/cfg_admin.php";
 
-    if($zalogowany && $akcjaWidoku === "lista"){
-        $podstrony = ListaPodstron($pdoAdmin);
-    }
-
-    if($zalogowany && $akcjaWidoku === "edytuj"){
-        $podstrona = EdytujPodstrone($pdoAdmin, $id, $czyPost);
+    if($zalogowany){
+        if($akcjaWidoku === "lista"){
+            $podstrony = ListaPodstron($pdoAdmin);
+        }elseif($akcjaWidoku === "edytuj"){
+            $podstrona = EdytujPodstrone($pdoAdmin, $id, $czyPost);
+        }elseif($akcjaWidoku === "dodaj"){
+            $podstrona = DodajNowaPodstrone($pdoAdmin, $czyPost);
+        }
     }
 
     if($czyPost && $akcja === "logowanie"){
@@ -293,15 +329,26 @@ unset($_SESSION["komunikat_admin"]);
                         <?php } ?>
                     </tbody>
                 </table>
-            <?php }elseif($akcjaWidoku === "edytuj"){ ?>
-                <h2>Edytuj podstronę</h2>
-                <p>Alias: <?= htmlspecialchars($podstrona["alias"], ENT_QUOTES, "UTF-8") ?></p>
+            <?php }elseif($akcjaWidoku === "edytuj" || $akcjaWidoku === "dodaj"){ ?>
+                <?php $czyDodawanie = $akcjaWidoku === "dodaj"; ?>
+                <h2><?= $czyDodawanie ? "Nowa podstrona" : "Edytuj podstronę" ?></h2>
+                <?php if(!$czyDodawanie){ ?>
+                    <p>Alias: <?= htmlspecialchars($podstrona["alias"], ENT_QUOTES, "UTF-8") ?></p>
+                <?php } ?>
 
                 <form class="formularz-panelu" method="post" action="admin.php">
-                    <input type="hidden" name="akcja" value="edytuj">
-                    <input type="hidden" name="id" value="<?= (int) $podstrona["id"] ?>">
+                    <input type="hidden" name="akcja" value="<?= $czyDodawanie ? "dodaj" : "edytuj" ?>">
                     <input type="hidden" name="csrf"
                            value="<?= htmlspecialchars($csrf, ENT_QUOTES, "UTF-8") ?>">
+
+                    <?php if($czyDodawanie){ ?>
+                        <div>
+                            <label for="alias">Alias</label>
+                            <input type="text" id="alias" name="alias" maxlength="20" required>
+                        </div>
+                    <?php }else{ ?>
+                        <input type="hidden" name="id" value="<?= (int) $podstrona["id"] ?>">
+                    <?php } ?>
 
                     <div>
                         <label for="page_title">Tytuł</label>
